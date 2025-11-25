@@ -85,21 +85,23 @@ The agent has been tested with three primary scenarios:
 - Creates a new task
 - Completes the task successfully
 
-### ⚠️ Test Case 3: Monday.com - Click "See More"
-**Task:** "go to monday.com and click on see more in the homepage"
+### ⚠️ Test Case 3: Monday.com - Create Item
+**Task:** "go to monday.com, create something there"
 
-**Result:** ⚠️ **PARTIAL SUCCESS** - Has some problems
+**Result:** ⚠️ **PARTIALLY PASSES** - Has some problems
 - Successfully navigates to Monday.com
 - Logs in with provided credentials
-- **Issue:** Struggles to reliably find and click the "See more" button on the homepage
+- Attempts to use `genericCreatePrimary` with `objectHint: "item"` to find the create button
+- **Issue:** Struggles to reliably find and click the create button or complete the creation flow
 - **Possible Cause:** This may be related to how Monday.com renders its DOM. Monday.com uses a highly dynamic, React-based interface with:
   - Heavy use of virtual scrolling
   - Dynamic element rendering
   - Complex shadow DOM or iframe structures
   - Elements that may not be immediately available in the accessibility tree
   - Frequent DOM mutations that can cause timing issues
+  - Non-standard button patterns that differ from typical "New", "Create", "Add" conventions
 
-The agent's DOM heuristics work well for standard button patterns (like "New", "Create", "Add") but may need additional handling for more complex, dynamically rendered interfaces like Monday.com's homepage.
+The agent's DOM heuristics work well for standard button patterns (like "New", "Create", "Add") but may need additional handling for more complex, dynamically rendered interfaces like Monday.com's interface.
 
 ## Architecture
 
@@ -213,4 +215,7 @@ The application will be available at `http://localhost:3000`
 ## License
 
 This project is part of a technical assessment.
+
+
+
 
