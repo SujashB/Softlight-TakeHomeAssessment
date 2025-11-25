@@ -454,7 +454,7 @@ Respond with a JSON object:
       
       // Try to extract action name from text as last resort
       const actionMatch = content.toLowerCase().match(/action["\s:]+["']?(\w+)["']?/);
-      if (actionMatch && ['click', 'type', 'navigate', 'done', 'notionCreatePage', 'notionSetTitle'].includes(actionMatch[1])) {
+      if (actionMatch && ['click', 'type', 'navigate', 'done', 'notionCreatePage', 'notionSetTitle', 'genericCreatePrimary'].includes(actionMatch[1])) {
         log('PLAN', `🔧 Recovered action from text: ${actionMatch[1]}`);
         return {
           thinking: "Recovered from parse error",
@@ -559,6 +559,32 @@ ${historyStr}
 - **scroll** - Scroll page (params: { direction: "up"|"down", amount })
 - **wait** - Wait milliseconds (params: { milliseconds })
 
+### 🌐 HIGH-LEVEL GENERIC ACTION
+
+- **genericCreatePrimary** - Use this when the task asks you to "create", "add", or "start something new" on the current website.
+  
+  This action will:
+  1. Analyze all clickable elements (buttons, links, etc.) on the page
+  2. Choose the one that most likely means "create/add new"
+  3. Click it to open the creation form/editor
+
+  Parameters:
+  - \`intent\` (optional): usually "create" (default)
+  - \`objectHint\` (optional): short description of what to create, e.g. "page", "task", "item", "project", "document"
+
+  **Examples:**
+  - Task: "go to notion, create a new page and write something creative there"
+    - After login and landing on Notion homepage, call:
+      \`{"action": "genericCreatePrimary", "params": { "intent": "create", "objectHint": "page" }}\`
+  - Task: "go to asana, create something there"
+    - After login and landing on Asana, call:
+      \`{"action": "genericCreatePrimary", "params": { "intent": "create", "objectHint": "task" }}\`
+  - Task: "go to monday.com, create something new there"
+    - After login and landing on Monday.com, call:
+      \`{"action": "genericCreatePrimary", "params": { "intent": "create", "objectHint": "item" }}\`
+
+  ⚡ **USE "genericCreatePrimary" whenever you're on a homepage or dashboard and the task involves creating or adding something new!**
+
 ${isNotion ? `### 🔷 NOTION HIGH-LEVEL ACTIONS (PREFERRED for Notion)
 These are RELIABLE actions that work directly with Notion's DOM:
 
@@ -607,6 +633,111 @@ Example workflow:
     if (task.toLowerCase().includes('google')) return 'https://google.com';
     
     return 'https://google.com';
+  }
+
+  /**
+   * Generic high-level action that finds and clicks the most likely "create new" button
+   * on any website using DOM heuristics. Works across Notion, Asana, Monday.com, and others.
+   */
+  private async genericCreatePrimary(objectHint?: string): Promise<{ success: boolean; error?: string; details?: any }> {
+    const hint = (objectHint || '').toLowerCase();
+
+    const evalResult = await this.browser.evaluate(`
+      (function() {
+        try {
+          const clickable = Array.from(document.querySelectorAll(
+            'button, [role="button"], a, [tabindex]:not([tabindex="-1"])'
+          ));
+
+          if (!clickable.length) {
+            return { success: false, error: 'No clickable elements found' };
+          }
+
+          function scoreElement(el) {
+            const text = (el.textContent || '').trim().toLowerCase();
+            const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+            const title = (el.getAttribute('title') || '').toLowerCase();
+            const dataTest = (el.getAttribute('data-testid') || '').toLowerCase();
+            const combined = text + ' ' + aria + ' ' + title + ' ' + dataTest;
+
+            let score = 0;
+
+            // Strong generic create verbs
+            const createWords = ['new', 'create', 'add', 'compose', 'post', 'start', 'upload', 'write', 'draft'];
+            for (const w of createWords) {
+              if (combined.includes(w)) score += 3;
+            }
+
+            // plus sign often means "new"
+            if (combined.includes('+')) score += 2;
+
+            // if hint words appear, boost
+            const hint = ${JSON.stringify(hint)};
+            if (hint && combined.includes(hint)) {
+              score += 4;
+            }
+
+            // deprioritize obvious non-primary actions
+            const badWords = ['settings', 'help', 'logout', 'profile', 'account', 'language', 'search', 'filter', 'sort', 'delete', 'remove'];
+            for (const w of badWords) {
+              if (combined.includes(w)) score -= 3;
+            }
+
+            // Visual prominence heuristics
+            const rect = el.getBoundingClientRect();
+            
+            // Must be visible
+            if (rect.width === 0 || rect.height === 0) return -100;
+            
+            if (rect.width > 80 && rect.height > 24) score += 1; // big-ish button
+            if (rect.top < window.innerHeight * 0.6) score += 1; // upper 60% of page
+            
+            // Prefer buttons over links
+            if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') score += 1;
+
+            return score;
+          }
+
+          let best = null;
+          let bestScore = -Infinity;
+
+          clickable.forEach((el, idx) => {
+            const s = scoreElement(el);
+            if (s > bestScore) {
+              bestScore = s;
+              best = { element: el, index: idx, score: s };
+            }
+          });
+
+          if (!best || bestScore < 1) {
+            return { success: false, error: 'No suitable create/add button found (bestScore=' + bestScore + ')' };
+          }
+
+          best.element.click();
+
+          return {
+            success: true,
+            details: {
+              index: best.index,
+              score: best.score,
+              text: (best.element.textContent || '').trim().substring(0, 50)
+            }
+          };
+        } catch (e) {
+          return { success: false, error: String(e) };
+        }
+      })();
+    `);
+
+    const result = evalResult?.result;
+    if (!result || !result.success) {
+      return { success: false, error: result?.error || 'Unknown error in genericCreatePrimary' };
+    }
+
+    // Log details for debugging
+    log('EXEC', 'genericCreatePrimary details', result.details);
+
+    return { success: true, details: result.details };
   }
 
   private async executeAction(action: PlannedAction): Promise<{ success: boolean; error?: string }> {
@@ -925,6 +1056,20 @@ Example workflow:
           result = await this.browser.clickByIndex(params.index);
           break;
 
+        // 🌐 Generic High-Level Create Action
+        case 'genericCreatePrimary': {
+          reasoningPrefix = `✨ **GENERIC CREATE PRIMARY OBJECT**`;
+          const hint = (params.objectHint || '').toString();
+          log('EXEC', `✨ genericCreatePrimary with hint="${hint}"`);
+
+          const res = await this.genericCreatePrimary(hint);
+          if (res.details) {
+            reasoningPrefix = `✨ **GENERIC CREATE PRIMARY OBJECT**\n📍 Clicked: "${res.details.text}" (score: ${res.details.score})`;
+          }
+          result = { success: res.success, error: res.error };
+          break;
+        }
+
         case 'done':
           log('EXEC', `✅ Task done: ${params.summary}`);
           this.notifyStep({
@@ -1051,6 +1196,34 @@ Example workflow:
           snapshot: pageInfo.snapshot || null
         };
         log('AGENT', '✅ Page snapshot retrieved', { url: pageSnapshot.url, title: pageSnapshot.title });
+
+        // 🎯 HINT SYSTEM: Nudge planner to use genericCreatePrimary on dashboards
+        const pageUrl = (pageSnapshot.url || '').toLowerCase();
+        const onDashboard =
+          pageUrl.includes('notion.so') ||
+          pageUrl.includes('asana.com') ||
+          pageUrl.includes('monday.com') ||
+          pageUrl.includes('linear.app') ||
+          pageUrl.includes('trello.com') ||
+          pageUrl.includes('clickup.com') ||
+          pageUrl.includes('dashboard') ||
+          pageUrl.includes('home') ||
+          pageUrl.includes('app.');
+
+        const alreadyTriedGenericCreate = actionHistory.some(h => h.includes('genericCreatePrimary'));
+
+        // Check if task mentions creation intent
+        const taskLower = task.toLowerCase();
+        const taskWantsCreate = /create|add|make something new|start.*new|new.*page|new.*task|new.*item|write something/.test(taskLower);
+
+        if (onDashboard && taskWantsCreate && !alreadyTriedGenericCreate && stepCount > 2) {
+          this.notifyStep({
+            action: 'hint',
+            reasoning: `💡 **HINT:** On what looks like a dashboard, the task mentions creation, and genericCreatePrimary hasn't been tried yet.\n\n🎯 It would be smart to call \`genericCreatePrimary\` now with an appropriate objectHint (e.g., "page", "task", "item").`,
+          });
+          // Add hint to action history so the model sees it
+          actionHistory.push(`💡 HINT: Consider using genericCreatePrimary action with objectHint for creation tasks`);
+        }
 
         // STEP 2: Plan next action (with human feedback if available)
         log('AGENT', '🧠 Planning...');
